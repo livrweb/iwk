@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Stream — Idiots With Knifes</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;700;800&family=Permanent+Marker&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="icon" type="image/png" href="/PFP3.png">
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
+<style>
+  :root{
+    --bg: #0a0a0a;
+    --bg2: #111;
+    --bg3: #1a1a1a;
+    --white: #f0f0f0;
+    --grey: #888;
+    --grey-dark: #444;
+    --red: #e00;
+    --border: #2a2a2a;
+    --card: #141414;
+  }
+  *{ box-sizing:border-box; }
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--white);
+    font-family:'Space Mono', monospace;
+    font-size:14px;
+    line-height:1.55;
+  }
+  a{ color:inherit; }
+
+  /* NAV */
+  .nav{
+    border-bottom:1px solid var(--border);
+    background:var(--bg);
+    position:sticky; top:0; z-index:50;
+  }
+  .nav-inner{
+    max-width:1280px; margin:0 auto; padding:16px 24px;
+    display:flex; align-items:center; justify-content:space-between;
+  }
+  .nav-brand{
+    font-weight:700; font-size:.9rem; letter-spacing:.04em;
+    text-transform:uppercase; text-decoration:none;
+    display:inline-flex; align-items:center; gap:8px;
+  }
+  .nav-brand span{ color:var(--red); }
+  .nav-logo{ width:28px; height:28px; border-radius:50%; object-fit:contain; }
+  .nav-links{ display:flex; gap:24px; list-style:none; margin:0; padding:0; }
+  .nav-links a{
+    text-decoration:none; font-size:.78rem; letter-spacing:.05em;
+    text-transform:uppercase; color:var(--grey);
+  }
+  .nav-links a:hover, .nav-links a.active{ color:var(--white); }
+
+  /* PAGE */
+  .page{ max-width:1280px; margin:0 auto; padding:24px; }
+
+  /* CHANNEL SWITCHER */
+  .switcher{
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+    gap:12px; margin-bottom:18px;
+  }
+  .tabs{ display:flex; flex-wrap:wrap; gap:8px; }
+  .ch-btn{
+    background:var(--card);
+    border:1px solid var(--border);
+    color:var(--grey);
+    font-family:inherit;
+    font-size:.78rem;
+    font-weight:700;
+    text-transform:uppercase;
+    letter-spacing:.05em;
+    padding:9px 14px;
+    cursor:pointer;
+    display:inline-flex;
+    align-items:center;
+    gap:8px;
+    transition:border-color .15s, color .15s, background .15s;
+  }
+  .ch-btn:hover{ border-color:var(--white); color:var(--white); }
+  .ch-btn.on{ border-color:var(--red); color:var(--white); background:var(--bg3); }
+  .ch-dot{
+    width:8px; height:8px; border-radius:50%; background:var(--grey-dark);
+  }
+  .ch-btn.is-live .ch-dot{
+    background:var(--red);
+    box-shadow:0 0 8px var(--red);
+    animation:pulse 1.3s ease-in-out infinite;
+  }
+  @keyframes pulse{
+    0%,100%{ opacity:1; transform:scale(1); }
+    50%{ opacity:.4; transform:scale(.8); }
+  }
+  .ch-meta{ font-size:.68rem; color:var(--grey); font-weight:400; }
+
+  .top-links{ display:flex; flex-wrap:wrap; gap:8px; }
+  .btn{
+    background:var(--card); border:1px solid var(--border); color:var(--white);
+    font-family:inherit; font-size:.72rem; font-weight:700;
+    text-transform:uppercase; letter-spacing:.05em;
+    padding:7px 12px; cursor:pointer; text-decoration:none;
+    display:inline-flex; align-items:center; gap:6px;
+  }
+  .btn:hover{ border-color:var(--red); color:var(--red); }
+  .btn.red{ background:var(--red); border-color:var(--red); color:#fff; }
+  .btn.red:hover{ background:#c00; color:#fff; }
+
+  /* MAIN LAYOUT */
+  .layout{
+    display:grid;
+    grid-template-columns:minmax(0,1fr) 330px;
+    gap:18px;
+    align-items:start;
+  }
+  .layout.both-mode{
+    grid-template-columns:minmax(0,1fr) 310px;
+  }
+
+  /* PLAYER GRID */
+  .stages{
+    display:grid;
+    grid-template-columns:1fr;
+    gap:14px;
+  }
+  .stages.dual{
+    grid-template-columns:repeat(2, minmax(0,1fr));
+  }
+  .stage-card{
+    background:var(--card);
+    border:1px solid var(--border);
+  }
+  .stage-card.hidden{ display:none; }
+  .stage-video-wrap{
+    position:relative;
+    background:#000;
+    aspect-ratio:16/9;
+    overflow:hidden;
+  }
+  .stage-video-wrap video{
+    width:100%; height:100%; display:block; object-fit:contain; background:#000;
+  }
+  .offline-overlay{
+    position:absolute; inset:0;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    text-align:center; padding:20px;
+    background:radial-gradient(circle at 50% 45%, rgba(238,0,0,.1), rgba(10,10,10,.96) 72%);
+    gap:8px;
+  }
+  .offline-overlay.hidden{ display:none; }
+  .offline-overlay h3{
+    font-family:'Permanent Marker', cursive;
+    font-size:1.35rem; margin:0; color:var(--white); font-weight:400;
+  }
+  .offline-overlay p{ margin:0; font-size:.76rem; color:var(--grey); max-width:360px; }
+
+  .stage-info{
+    padding:12px 14px;
+    border-top:1px solid var(--border);
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+    gap:10px;
+  }
+  .stage-who{
+    display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+  }
+  .live-tag{
+    font-size:.64rem; font-weight:700; letter-spacing:.08em; text-transform:uppercase;
+    padding:2px 7px; border:1px solid var(--border); color:var(--grey);
+  }
+  .live-tag.on{ border-color:var(--red); color:#fff; background:var(--red); }
+  .stage-name{ font-weight:700; font-size:.86rem; text-transform:uppercase; }
+  .stage-title{ font-size:.8rem; color:var(--white); margin-top:4px; }
+  .stage-cat{ font-size:.7rem; color:var(--grey); }
+  .stage-ctrl{ display:flex; gap:6px; flex-wrap:wrap; }
+
+  /* AUDIO FOCUS BAR (CO-STREAM) */
+  .costream-bar{
+    display:none;
+    margin-bottom:12px;
+    padding:10px 14px;
+    background:var(--bg3);
+    border:1px solid var(--red);
+    align-items:center;
+    justify-content:space-between;
+    flex-wrap:wrap;
+    gap:10px;
+    font-size:.76rem;
+  }
+  .costream-bar.show{ display:flex; }
+  .costream-bar strong{
+    font-family:'Permanent Marker', cursive;
+    color:var(--red);
+    font-size:.95rem;
+    font-weight:400;
+  }
+
+  /* HELPER DRAWER */
+  .helper{
+    margin-top:14px;
+    background:var(--card);
+    border:1px solid var(--border);
+    padding:12px 14px;
+    font-size:.75rem;
+    color:var(--grey);
+  }
+  .helper summary{
+    cursor:pointer; color:var(--white); font-weight:700;
+    text-transform:uppercase; letter-spacing:.04em; list-style:none;
+    display:flex; justify-content:space-between;
+  }
+  .helper summary::-webkit-details-marker{ display:none; }
+  .helper pre{
+    margin:8px 0; padding:10px; background:var(--bg);
+    border:1px solid var(--border); overflow:auto; color:var(--white); font-size:.72rem;
+  }
+  .test-row{ display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; }
+  .test-row select, .test-row input{
+    background:var(--bg); border:1px solid var(--border); color:var(--white);
+    font-family:inherit; font-size:.74rem; padding:7px 9px;
+  }
+  .test-row input{ flex:1; min-width:200px; }
+
+  /* CHAT */
+  .chat{
+    background:var(--card);
+    border:1px solid var(--border);
+    display:flex; flex-direction:column;
+    height:540px;
+  }
+  .chat-head{
+    padding:10px 12px;
+    border-bottom:1px solid var(--border);
+    display:flex; align-items:center; justify-content:space-between; gap:8px;
+  }
+  .chat-head span{
+    font-size:.72rem; font-weight:700; text-transform:uppercase; letter-spacing:.06em;
+  }
+  .chat-tabs{ display:flex; gap:4px; }
+  .chat-tab{
+    background:var(--bg); border:1px solid var(--border); color:var(--grey);
+    font-family:inherit; font-size:.64rem; padding:3px 7px; cursor:pointer;
+    text-transform:uppercase;
+  }
+  .chat-tab.on{ border-color:var(--red); color:var(--white); }
+
+  .chat-log{
+    flex:1; overflow-y:auto; padding:12px;
+    display:flex; flex-direction:column; gap:7px;
+    font-size:.76rem;
+  }
+  .chat-empty{ color:var(--grey); text-align:center; margin:auto 0; font-size:.74rem; }
+  .cmsg{ word-break:break-word; }
+  .cmsg .ct{ color:var(--grey-dark); font-size:.66rem; margin-right:6px; }
+  .cmsg .ch-tag{
+    font-size:.58rem; padding:1px 4px; border:1px solid var(--border);
+    color:var(--grey); margin-right:5px; text-transform:uppercase;
+  }
+  .cmsg .cu{ font-weight:700; color:var(--white); margin-right:6px; }
+  .cmsg.streamer .cu{ color:var(--red); }
+  .cmsg .sbadge{
+    font-size:.56rem; background:var(--red); color:#fff;
+    padding:1px 4px; margin-right:5px; font-weight:700;
+  }
+
+  .chat-form{
+    border-top:1px solid var(--border);
+    padding:10px; display:flex; flex-direction:column; gap:7px;
+  }
+  .chat-row{ display:flex; gap:6px; }
+  .chat-row input, .chat-row select{
+    background:var(--bg); border:1px solid var(--border); color:var(--white);
+    font-family:inherit; font-size:.76rem; padding:7px 9px;
+  }
+  .chat-row input:focus, .chat-row select:focus{ outline:none; border-color:var(--red); }
+  .chat-row input{ flex:1; }
+  .chat-row button{
+    background:var(--red); border:1px solid var(--red); color:#fff;
+    font-family:inherit; font-size:.74rem; font-weight:700;
+    padding:0 14px; cursor:pointer; text-transform:uppercase;
+  }
+  .chat-row button:hover{ background:#c00; }
+
+  footer{
+    border-top:1px solid var(--border);
+    margin-top:48px; padding:24px;
+    text-align:center; font-size:.74rem; color:var(--grey);
+  }
+
+  @media (max-width:1020px){
+    .layout, .layout.both-mode{ grid-template-columns:1fr; }
+    .stages.dual{ grid-template-columns:1fr; }
+    .chat{ height:380px; }
+  }
+  @media (max-width:680px){
+    .nav-links{ gap:14px; }
+  }
+</style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="nav-inner">
+    <a class="nav-brand" href="/"><img class="nav-logo" src="/PFP3.png" alt="IWK"> IDIOTS <span>W/</span> KNIFES</a>
+    <ul class="nav-links">
+      <li><a href="/#games">games</a></li>
+      <li><a href="/#devlog">devlog</a></li>
+      <li><a href="/#crew">crew</a></li>
+      <li><a href="/stream/" class="active">stream</a></li>
+    </ul>
+  </div>
+</nav>
+
+<main class="page">
+  <div class="switcher">
+    <div class="tabs">
+      <button class="ch-btn on" id="tab-liver" type="button">
+        <span class="ch-dot"></span>
+        <span>Liver B</span>
+        <span class="ch-meta" id="meta-liver">offline</span>
+      </button>
+      <button class="ch-btn" id="tab-mrp" type="button">
+        <span class="ch-dot"></span>
+        <span>Mr. Pringle</span>
+        <span class="ch-meta" id="meta-mrp">offline</span>
+      </button>
+      <button class="ch-btn" id="tab-both" type="button">
+        <span class="ch-dot"></span>
+        <span>Watch Both (Co-Stream)</span>
+      </button>
+    </div>
+    <div class="top-links">
+      <a class="btn" href="https://liversprojects.uk/videos/#clips" target="_blank" rel="noopener">Stream Clips &rarr;</a>
+      <a class="btn" href="https://liversprojects.uk/stream/" target="_blank" rel="noopener">Liver B Site</a>
+    </div>
+  </div>
+
+  <div class="costream-bar" id="costream-bar">
+    <strong>CO-STREAM MODE — LIVER B + MR. PRINGLE</strong>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <button class="btn" id="audio-liver" type="button">Audio: Liver B</button>
+      <button class="btn" id="audio-mrp" type="button">Audio: Mr. Pringle</button>
+      <button class="btn" id="audio-both" type="button">Audio: Both</button>
+    </div>
+  </div>
+
+  <div class="layout" id="layout">
+    <div>
+      <div class="stages" id="stages">
+
+        <!-- LIVER B STAGE -->
+        <article class="stage-card" id="card-liver">
+          <div class="stage-video-wrap">
+            <video id="vid-liver" playsinline controls muted></video>
+            <div class="offline-overlay" id="off-liver">
+              <h3>LIVER B IS OFFLINE</h3>
+              <p>waiting on the C stream helper. check back when we're breaking games at 1am.</p>
+            </div>
+          </div>
+          <div class="stage-info">
+            <div>
+              <div class="stage-who">
+                <span class="live-tag" id="tag-liver">OFFLINE</span>
+                <span class="stage-name">Liver B</span>
+                <span class="stage-cat" id="view-liver">0 watching</span>
+                <span class="stage-cat" id="up-liver"></span>
+              </div>
+              <div class="stage-title" id="title-liver">Offline</div>
+              <div class="stage-cat" id="cat-liver">main dev · artist · game dev</div>
+            </div>
+            <div class="stage-ctrl">
+              <button class="btn" data-live-edge="liver" type="button">Live Edge</button>
+              <button class="btn" data-reload="liver" type="button">Reload</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- MR. PRINGLE STAGE -->
+        <article class="stage-card hidden" id="card-mrp">
+          <div class="stage-video-wrap">
+            <video id="vid-mrp" playsinline controls muted></video>
+            <div class="offline-overlay" id="off-mrp">
+              <h3>MR. PRINGLE IS OFFLINE</h3>
+              <p>"i genuinely just draw trees." — stream connects automatically once mrp goes live.</p>
+            </div>
+          </div>
+          <div class="stage-info">
+            <div>
+              <div class="stage-who">
+                <span class="live-tag" id="tag-mrp">OFFLINE</span>
+                <span class="stage-name">Mr. Pringle</span>
+                <span class="stage-cat" id="view-mrp">0 watching</span>
+                <span class="stage-cat" id="up-mrp"></span>
+              </div>
+              <div class="stage-title" id="title-mrp">Offline</div>
+              <div class="stage-cat" id="cat-mrp">artist · trees</div>
+            </div>
+            <div class="stage-ctrl">
+              <button class="btn" data-live-edge="mrp" type="button">Live Edge</button>
+              <button class="btn" data-reload="mrp" type="button">Reload</button>
+            </div>
+          </div>
+        </article>
+
+      </div>
+
+      <details class="helper">
+        <summary>
+          <span>IWK Custom C Stream App (Liver B &amp; Mr. Pringle)</span>
+          <span>expand</span>
+        </summary>
+        <p style="margin:8px 0 4px;">Build &amp; run the C helper from <code>/stream/app/</code> on Windows (<code>build.bat</code>) or Linux (<code>make</code>). Clips saved with <code>/clip</code> go straight to <a href="https://liversprojects.uk/videos/#clips" style="color:var(--white);">liversprojects.uk/videos</a>.</p>
+        <pre># Liver B:
+stream_helper --channel liver --title "Slime Knight 2.0 dev" --cat "Godot"
+
+# Mr. Pringle:
+stream_helper --channel mrp --streamer "Mr. Pringle" --title "Drawing trees" --cat "Art"</pre>
+        <div class="test-row">
+          <select id="manual-ch">
+            <option value="liver">Liver B</option>
+            <option value="mrp">Mr. Pringle</option>
+          </select>
+          <input type="text" id="manual-url" placeholder="Test HLS URL (e.g. http://127.0.0.1:8765/hls/stream.m3u8)">
+          <button class="btn red" id="btn-manual" type="button">Load</button>
+        </div>
+      </details>
+    </div>
+
+    <!-- CHAT -->
+    <aside class="chat">
+      <div class="chat-head">
+        <span>Stream Chat</span>
+        <div class="chat-tabs">
+          <button class="chat-tab on" data-chat="liver" type="button">Liver</button>
+          <button class="chat-tab" data-chat="mrp" type="button">MRP</button>
+          <button class="chat-tab" data-chat="both" type="button">Both</button>
+        </div>
+      </div>
+      <div class="chat-log" id="chat-log">
+        <div class="chat-empty">no messages yet. say hi!</div>
+      </div>
+      <form class="chat-form" id="chat-form">
+        <div class="chat-row">
+          <input type="text" id="chat-name" maxlength="24" placeholder="your name">
+          <select id="chat-target" title="Send to channel">
+            <option value="liver">to Liver</option>
+            <option value="mrp">to MRP</option>
+          </select>
+        </div>
+        <div class="chat-row">
+          <input type="text" id="chat-input" maxlength="280" placeholder="send a message…" autocomplete="off">
+          <button type="submit">Send</button>
+        </div>
+      </form>
+    </aside>
+  </div>
+</main>
+
+<footer>
+  idiots with knifes — live streams &amp; co-streams · clips archive at <a href="https://liversprojects.uk/videos/#clips" style="color:var(--white);">liversprojects.uk/videos</a>
+</footer>
+
+<script>
+(function(){
+  const DB = 'https://randomass-d006a-default-rtdb.firebaseio.com';
+  const STALE_MS = 50000;
+  const $ = id => document.getElementById(id);
+  const viewerId = 'iwk_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+
+  const channels = {
+    liver: { hls: null, url: '', live: false, startedAt: 0, manual: false, viewers: 0, label: 'Liver B' },
+    mrp:   { hls: null, url: '', live: false, startedAt: 0, manual: false, viewers: 0, label: 'Mr. Pringle' }
+  };
+
+  let viewMode = 'liver';   /* 'liver' | 'mrp' | 'both' */
+  let chatMode = 'liver';   /* 'liver' | 'mrp' | 'both' */
+  let chatCache = { liver: {}, mrp: {} };
+  let lastChatKey = '';
+
+  const chatName = $('chat-name');
+  const chatInput = $('chat-input');
+  const chatTarget = $('chat-target');
+  const chatLog = $('chat-log');
+
+  try {
+    const saved = localStorage.getItem('iwk-chat-name');
+    if (saved) chatName.value = saved;
+  } catch (e) {}
+
+  function setViewMode(mode) {
+    viewMode = mode;
+    $('tab-liver').classList.toggle('on', mode === 'liver');
+    $('tab-mrp').classList.toggle('on', mode === 'mrp');
+    $('tab-both').classList.toggle('on', mode === 'both');
+
+    $('card-liver').classList.toggle('hidden', mode === 'mrp');
+    $('card-mrp').classList.toggle('hidden', mode === 'liver');
+    $('stages').classList.toggle('dual', mode === 'both');
+    $('layout').classList.toggle('both-mode', mode === 'both');
+    $('costream-bar').classList.toggle('show', mode === 'both');
+
+    /* Sync chat tab to match view mode */
+    setChatMode(mode);
+  }
+
+  function setChatMode(mode) {
+    chatMode = mode;
+    document.querySelectorAll('.chat-tab').forEach(b => b.classList.toggle('on', b.dataset.chat === mode));
+    if (mode === 'liver' || mode === 'mrp') chatTarget.value = mode;
+    renderChat();
+  }
+
+  $('tab-liver').onclick = () => setViewMode('liver');
+  $('tab-mrp').onclick = () => setViewMode('mrp');
+  $('tab-both').onclick = () => setViewMode('both');
+  document.querySelectorAll('.chat-tab').forEach(b => {
+    b.onclick = () => setChatMode(b.dataset.chat);
+  });
+
+  /* Co-stream audio focus */
+  $('audio-liver').onclick = () => { $('vid-liver').muted = false; $('vid-mrp').muted = true; };
+  $('audio-mrp').onclick   = () => { $('vid-liver').muted = true;  $('vid-mrp').muted = false; };
+  $('audio-both').onclick  = () => { $('vid-liver').muted = false; $('vid-mrp').muted = false; };
+
+  function destroyHls(ch) {
+    const st = channels[ch];
+    if (st.hls) { st.hls.destroy(); st.hls = null; }
+    const v = $('vid-' + ch);
+    v.removeAttribute('src');
+    v.load();
+    st.url = '';
+  }
+
+  function attachHls(ch, url) {
+    const st = channels[ch];
+    if (!url || st.url === url) return;
+    destroyHls(ch);
+    st.url = url;
+    $('off-' + ch).classList.add('hidden');
+    const v = $('vid-' + ch);
+
+    if (window.Hls && Hls.isSupported()) {
+      const hls = new Hls({
+        lowLatencyMode: true,
+        liveSyncDurationCount: 3,
+        liveMaxLatencyDurationCount: 6,
+        backBufferLength: 30
+      });
+      hls.loadSource(url);
+      hls.attachMedia(v);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => { v.play().catch(() => {}); });
+      hls.on(Hls.Events.ERROR, (_, data) => {
+        if (data.fatal) {
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+          else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+        }
+      });
+      st.hls = hls;
+    } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      v.src = url;
+      v.play().catch(() => {});
+    }
+  }
+
+  function updateChannelUI(ch, live, data) {
+    const st = channels[ch];
+    st.live = live;
+    $('tab-' + ch).classList.toggle('is-live', live);
+    $('tag-' + ch).classList.toggle('on', live);
+    $('tag-' + ch).textContent = live ? 'LIVE' : 'OFFLINE';
+    $('meta-' + ch).textContent = live ? 'LIVE' : 'offline';
+
+    if (live) {
+      $('title-' + ch).textContent = (data && data.title) || (st.label + ' Live');
+      $('cat-' + ch).textContent = (data && data.category) || 'Streaming';
+      st.startedAt = (data && data.startedAt) || Date.now();
+      if (data && data.hlsUrl) attachHls(ch, data.hlsUrl);
+    } else if (!st.manual) {
+      $('title-' + ch).textContent = 'Offline';
+      $('up-' + ch).textContent = '';
+      $('off-' + ch).classList.remove('hidden');
+      destroyHls(ch);
+    }
+    $('tab-both').classList.toggle('is-live', channels.liver.live && channels.mrp.live);
+  }
+
+  async function pollChannels() {
+    for (const ch of ['liver', 'mrp']) {
+      if (channels[ch].manual) continue;
+      try {
+        const r = await fetch(`${DB}/streams/channels/${ch}.json`, { cache: 'no-store' });
+        if (!r.ok) continue;
+        const data = await r.json();
+        const fresh = data && data.live === true && data.hlsUrl && (Date.now() - (data.heartbeat || 0) < STALE_MS);
+        updateChannelUI(ch, !!fresh, data);
+      } catch (e) {}
+    }
+  }
+
+  async function pingPresence() {
+    const watching = viewMode === 'both' ? ['liver', 'mrp'] : [viewMode];
+    for (const ch of ['liver', 'mrp']) {
+      try {
+        if (watching.includes(ch)) {
+          await fetch(`${DB}/streams/viewers/${ch}/${viewerId}.json`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ t: Date.now() })
+          });
+        }
+        const r = await fetch(`${DB}/streams/viewers/${ch}.json`, { cache: 'no-store' });
+        if (!r.ok) continue;
+        const all = await r.json();
+        const cutoff = Date.now() - 45000;
+        let cnt = 0;
+        if (all && typeof all === 'object') {
+          for (const k of Object.keys(all)) if (all[k] && all[k].t >= cutoff) cnt++;
+        }
+        channels[ch].viewers = cnt;
+        $('view-' + ch).textContent = cnt + ' watching';
+      } catch (e) {}
+    }
+  }
+
+  window.addEventListener('beforeunload', () => {
+    for (const ch of ['liver', 'mrp']) {
+      try { fetch(`${DB}/streams/viewers/${ch}/${viewerId}.json`, { method: 'DELETE', keepalive: true }); } catch (e) {}
+    }
+  });
+
+  /* Uptime ticker */
+  setInterval(() => {
+    for (const ch of ['liver', 'mrp']) {
+      const st = channels[ch];
+      if (!st.live || !st.startedAt) continue;
+      const s = Math.max(0, Math.floor((Date.now() - st.startedAt) / 1000));
+      const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sc = s % 60;
+      $('up-' + ch).textContent = '· ' + (h ? h + ':' : '') + String(m).padStart(2, '0') + ':' + String(sc).padStart(2, '0');
+    }
+  }, 1000);
+
+  /* Controls */
+  document.querySelectorAll('[data-live-edge]').forEach(btn => {
+    btn.onclick = () => {
+      const ch = btn.dataset.liveEdge;
+      const st = channels[ch];
+      const v = $('vid-' + ch);
+      if (st.hls && st.hls.liveSyncPosition) {
+        v.currentTime = st.hls.liveSyncPosition;
+        v.play().catch(() => {});
+      }
+    };
+  });
+  document.querySelectorAll('[data-reload]').forEach(btn => {
+    btn.onclick = () => {
+      const ch = btn.dataset.reload;
+      channels[ch].manual = false;
+      destroyHls(ch);
+      pollChannels();
+    };
+  });
+  $('btn-manual').onclick = () => {
+    const ch = $('manual-ch').value;
+    const url = $('manual-url').value.trim();
+    if (!url) return;
+    channels[ch].manual = true;
+    $('title-' + ch).textContent = 'Manual Test Stream';
+    $('cat-' + ch).textContent = url;
+    $('tag-' + ch).classList.add('on');
+    $('tag-' + ch).textContent = 'TEST';
+    attachHls(ch, url);
+    if (viewMode !== 'both' && viewMode !== ch) setViewMode(ch);
+  };
+
+  /* Chat */
+  function fmtTime(ts) {
+    const d = new Date(ts || Date.now());
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+
+  function renderChat() {
+    const list = [];
+    const want = chatMode === 'both' ? ['liver', 'mrp'] : [chatMode];
+    for (const ch of want) {
+      const obj = chatCache[ch] || {};
+      for (const [id, msg] of Object.entries(obj)) {
+        if (msg && msg.text) list.push({ id: ch + ':' + id, ch, ...msg });
+      }
+    }
+    list.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    const tail = list.slice(-80);
+    const sig = chatMode + '|' + tail.map(x => x.id).join(',');
+    if (sig === lastChatKey) return;
+    lastChatKey = sig;
+
+    const atBottom = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 60;
+    chatLog.innerHTML = '';
+    if (!tail.length) {
+      chatLog.innerHTML = '<div class="chat-empty">no messages yet. say hi!</div>';
+      return;
+    }
+    for (const m of tail) {
+      const row = document.createElement('div');
+      row.className = 'cmsg' + (m.role === 'streamer' ? ' streamer' : '');
+
+      const t = document.createElement('span');
+      t.className = 'ct';
+      t.textContent = fmtTime(m.ts);
+      row.appendChild(t);
+
+      if (chatMode === 'both') {
+        const tag = document.createElement('span');
+        tag.className = 'ch-tag';
+        tag.textContent = m.ch === 'mrp' ? 'MRP' : 'LIVER';
+        row.appendChild(tag);
+      }
+
+      if (m.role === 'streamer') {
+        const b = document.createElement('span');
+        b.className = 'sbadge';
+        b.textContent = 'LIVE';
+        row.appendChild(b);
+      }
+
+      const u = document.createElement('span');
+      u.className = 'cu';
+      u.textContent = (m.user || 'anon') + ':';
+      row.appendChild(u);
+
+      row.appendChild(document.createTextNode(m.text));
+      chatLog.appendChild(row);
+    }
+    if (atBottom) chatLog.scrollTop = chatLog.scrollHeight;
+  }
+
+  async function pollChat() {
+    for (const ch of ['liver', 'mrp']) {
+      try {
+        const r = await fetch(`${DB}/streams/chat/${ch}.json?orderBy=%22ts%22&limitToLast=50`, { cache: 'no-store' });
+        if (!r.ok) continue;
+        const data = await r.json();
+        chatCache[ch] = (data && typeof data === 'object') ? data : {};
+      } catch (e) {}
+    }
+    renderChat();
+  }
+
+  $('chat-form').onsubmit = async e => {
+    e.preventDefault();
+    const text = chatInput.value.trim();
+    if (!text) return;
+    const user = chatName.value.trim() || 'idiot';
+    const target = chatTarget.value || 'liver';
+    try { localStorage.setItem('iwk-chat-name', user); } catch (err) {}
+    chatInput.value = '';
+    try {
+      await fetch(`${DB}/streams/chat/${target}.json`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user, text, ts: Date.now(), role: 'viewer' })
+      });
+      pollChat();
+    } catch (err) {}
+  };
+
+  /* Deep link ?ch=mrp or ?ch=both */
+  const qch = new URLSearchParams(location.search).get('ch');
+  if (qch === 'mrp' || qch === 'both' || qch === 'liver') setViewMode(qch);
+
+  pollChannels();
+  pollChat();
+  pingPresence();
+  setInterval(pollChannels, 5000);
+  setInterval(pollChat, 2200);
+  setInterval(pingPresence, 20000);
+})();
+</script>
+</body>
+</html>
