@@ -521,15 +521,48 @@ static int count_hls_segments(void) {
   return cnt;
 }
 
+static void graceful_close_sock(sock_t s) {
+#ifdef _WIN32
+  shutdown(s, SD_SEND);
+  DWORD tv = 200;
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+#else
+  shutdown(s, SHUT_WR);
+  struct timeval tv;
+  tv.tv_sec = 0;
+  tv.tv_usec = 200000;
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+  char drain[512];
+  while (recv(s, drain, sizeof(drain), 0) > 0) {}
+  close_sock(s);
+}
+
 static void handle_http_client(sock_t client) {
-  char req[4096];
-  int n = (int)recv(client, req, sizeof(req) - 1, 0);
-  if (n <= 0) { close_sock(client); return; }
-  req[n] = '\0';
+#ifdef _WIN32
+  DWORD rtv = 3000;
+  setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rtv, sizeof(rtv));
+#else
+  struct timeval rtv;
+  rtv.tv_sec = 3;
+  rtv.tv_usec = 0;
+  setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+#endif
+
+  char req[8192];
+  size_t total = 0;
+  while (total + 1 < sizeof(req)) {
+    int n = (int)recv(client, req + total, (int)(sizeof(req) - 1 - total), 0);
+    if (n <= 0) break;
+    total += (size_t)n;
+    req[total] = '\0';
+    if (strstr(req, "\r\n\r\n") != NULL) break;
+  }
+  if (total == 0) { close_sock(client); return; }
 
   char method[16] = "", raw_path[512] = "";
   if (sscanf(req, "%15s %511s", method, raw_path) != 2) {
-    close_sock(client);
+    graceful_close_sock(client);
     return;
   }
 
@@ -548,7 +581,7 @@ static void handle_http_client(sock_t client) {
     snprintf(hdr, sizeof(hdr),
              "HTTP/1.1 204 No Content\r\n%sContent-Length: 0\r\nConnection: close\r\n\r\n", cors);
     send_all(client, hdr, strlen(hdr));
-    close_sock(client);
+    graceful_close_sock(client);
     return;
   }
 
@@ -574,7 +607,7 @@ static void handle_http_client(sock_t client) {
              cors, strlen(body));
     send_all(client, hdr, strlen(hdr));
     if (strcmp(method, "HEAD") != 0) send_all(client, body, strlen(body));
-    close_sock(client);
+    graceful_close_sock(client);
     return;
   }
 
@@ -588,7 +621,7 @@ static void handle_http_client(sock_t client) {
              cors, strlen(msg));
     send_all(client, hdr, strlen(hdr));
     send_all(client, msg, strlen(msg));
-    close_sock(client);
+    graceful_close_sock(client);
     return;
   }
 
@@ -604,7 +637,7 @@ static void handle_http_client(sock_t client) {
              cors, strlen(msg));
     send_all(client, hdr, strlen(hdr));
     send_all(client, msg, strlen(msg));
-    close_sock(client);
+    graceful_close_sock(client);
     return;
   }
 
@@ -666,7 +699,7 @@ static void handle_http_client(sock_t client) {
   }
 
   fclose(f);
-  close_sock(client);
+  graceful_close_sock(client);
 }
 
 #ifdef _WIN32
