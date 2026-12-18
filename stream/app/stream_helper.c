@@ -756,67 +756,75 @@ static bool start_http_server(void) {
 /* ─────────────────────────── Process Management (FFmpeg & cloudflared) ─────────────────────────── */
 
 static void build_ffmpeg_command(char *cmd, size_t cmd_sz) {
-  char hls_out[600], seg_pat[600];
+  char hls_out[600], seg_pat[600], log_path[600];
   snprintf(hls_out, sizeof(hls_out), "%s/hls/stream.m3u8", g_cfg.work_dir);
   snprintf(seg_pat, sizeof(seg_pat), "%s/hls/seg_%%05d.ts", g_cfg.work_dir);
+  snprintf(log_path, sizeof(log_path), "%s/ffmpeg.log", g_cfg.work_dir);
 
   /* Common low-latency HLS output flags (keep 15 segments on disk for /clip, 5 in live playlist) */
   char out_flags[1800];
   snprintf(out_flags, sizeof(out_flags),
+           "-vf \"scale=trunc(iw/2)*2:trunc(ih/2)*2\" "
            "-c:v libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p "
            "-b:v %s -maxrate %s -bufsize 5000k -g %d -keyint_min %d -sc_threshold 0 "
            "-c:a aac -b:a 128k -ar 44100 "
            "-f hls -hls_time 2 -hls_list_size 5 -hls_delete_threshold 10 "
-           "-hls_flags delete_segments+append_list+omit_endlist "
-           "-hls_segment_filename \"%s\" \"%s\"",
+           "-hls_flags delete_segments+omit_endlist+independent_segments "
+           "-hls_segment_filename \"%s\" \"%s\" 2>\"%s\"",
            g_cfg.bitrate, g_cfg.bitrate, g_cfg.fps * 2, g_cfg.fps * 2,
-           seg_pat, hls_out);
+           seg_pat, hls_out, log_path);
+
+#ifdef _WIN32
+  const char *sh = "cmd /c ";
+#else
+  const char *sh = "";
+#endif
 
   if (strcmp(g_cfg.mode, "test") == 0) {
     snprintf(cmd, cmd_sz,
-             "ffmpeg -hide_banner -loglevel error -re "
+             "%sffmpeg -hide_banner -loglevel warning -re "
              "-f lavfi -i \"testsrc2=size=1280x720:rate=%d\" "
              "-f lavfi -i \"sine=frequency=440:sample_rate=44100\" "
-             "%s", g_cfg.fps, out_flags);
+             "%s", sh, g_cfg.fps, out_flags);
   } else if (strcmp(g_cfg.mode, "file") == 0) {
     snprintf(cmd, cmd_sz,
-             "ffmpeg -hide_banner -loglevel error -re -stream_loop -1 -i \"%s\" %s",
-             g_cfg.input, out_flags);
+             "%sffmpeg -hide_banner -loglevel warning -re -stream_loop -1 -i \"%s\" %s",
+             sh, g_cfg.input, out_flags);
   } else if (strcmp(g_cfg.mode, "obs") == 0) {
     const char *src = g_cfg.input[0] ? g_cfg.input : "udp://127.0.0.1:10000?overrun_nonfatal=1&fifo_size=50000000";
     snprintf(cmd, cmd_sz,
-             "ffmpeg -hide_banner -loglevel error -i \"%s\" %s",
-             src, out_flags);
+             "%sffmpeg -hide_banner -loglevel warning -i \"%s\" %s",
+             sh, src, out_flags);
   } else {
     /* mode == "screen" */
 #ifdef _WIN32
     if (g_cfg.audio_dev[0]) {
       snprintf(cmd, cmd_sz,
-               "ffmpeg -hide_banner -loglevel error "
-               "-f gdigrab -framerate %d -i desktop "
+               "%sffmpeg -hide_banner -loglevel warning "
+               "-f gdigrab -draw_mouse 0 -framerate %d -i desktop "
                "-f dshow -i audio=\"%s\" %s",
-               g_cfg.fps, g_cfg.audio_dev, out_flags);
+               sh, g_cfg.fps, g_cfg.audio_dev, out_flags);
     } else {
       snprintf(cmd, cmd_sz,
-               "ffmpeg -hide_banner -loglevel error "
-               "-f gdigrab -framerate %d -i desktop "
+               "%sffmpeg -hide_banner -loglevel warning "
+               "-f gdigrab -draw_mouse 0 -framerate %d -i desktop "
                "-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 %s",
-               g_cfg.fps, out_flags);
+               sh, g_cfg.fps, out_flags);
     }
 #else
     const char *disp = g_cfg.input[0] ? g_cfg.input : (getenv("DISPLAY") ? getenv("DISPLAY") : ":0.0");
     if (g_cfg.audio_dev[0]) {
       snprintf(cmd, cmd_sz,
-               "ffmpeg -hide_banner -loglevel error "
+               "%sffmpeg -hide_banner -loglevel warning "
                "-f x11grab -framerate %d -i \"%s\" "
                "-f pulse -i \"%s\" %s",
-               g_cfg.fps, disp, g_cfg.audio_dev, out_flags);
+               sh, g_cfg.fps, disp, g_cfg.audio_dev, out_flags);
     } else {
       snprintf(cmd, cmd_sz,
-               "ffmpeg -hide_banner -loglevel error "
+               "%sffmpeg -hide_banner -loglevel warning "
                "-f x11grab -framerate %d -i \"%s\" "
                "-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 %s",
-               g_cfg.fps, disp, out_flags);
+               sh, g_cfg.fps, disp, out_flags);
     }
 #endif
   }

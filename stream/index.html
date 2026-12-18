@@ -553,8 +553,11 @@ stream_helper --channel mrp --streamer "Mr. Pringle" --title "Drawing trees" --c
       hls.on(Hls.Events.MANIFEST_PARSED, () => { v.play().catch(() => {}); });
       hls.on(Hls.Events.ERROR, (_, data) => {
         if (data.fatal) {
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
-          else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            setTimeout(() => { if (channels[ch].hls === hls) { hls.loadSource(url); hls.startLoad(); } }, 2500);
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError();
+          }
         }
       });
       st.hls = hls;
