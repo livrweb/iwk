@@ -993,7 +993,7 @@ static void build_ffmpeg_command(char *cmd, size_t cmd_sz) {
   snprintf(seg_pat, sizeof(seg_pat), "%s/hls/seg_%%05d.ts", g_cfg.work_dir);
   snprintf(log_path, sizeof(log_path), "%s/ffmpeg.log", g_cfg.work_dir);
 
-  /* Common low-latency HLS output flags (keep 15 segments on disk for /clip, 5 in live playlist) */
+  /* Common low-latency HLS output flags (atomic temp_file so pusher never uploads partial chunks) */
   char out_flags[2400];
 #ifdef _WIN32
   (void)log_path;
@@ -1002,10 +1002,10 @@ static void build_ffmpeg_command(char *cmd, size_t cmd_sz) {
            "-c:v libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p "
            "-b:v %s -maxrate %s -bufsize 5000k -g %d -keyint_min %d -sc_threshold 0 "
            "-c:a aac -b:a 128k -ar 44100 "
-           "-f hls -hls_time 2 -hls_list_size 5 -hls_delete_threshold 10 "
-           "-hls_flags delete_segments+omit_endlist+independent_segments "
+           "-f hls -hls_time 1 -hls_list_size 6 -hls_delete_threshold 20 "
+           "-hls_flags delete_segments+omit_endlist+independent_segments+temp_file "
            "-hls_segment_filename \"%s\" \"%s\"",
-           g_cfg.bitrate, g_cfg.bitrate, g_cfg.fps * 2, g_cfg.fps * 2,
+           g_cfg.bitrate, g_cfg.bitrate, g_cfg.fps, g_cfg.fps,
            seg_pat, hls_out);
 #else
   snprintf(out_flags, sizeof(out_flags),
@@ -1013,10 +1013,10 @@ static void build_ffmpeg_command(char *cmd, size_t cmd_sz) {
            "-c:v libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p "
            "-b:v %s -maxrate %s -bufsize 5000k -g %d -keyint_min %d -sc_threshold 0 "
            "-c:a aac -b:a 128k -ar 44100 "
-           "-f hls -hls_time 2 -hls_list_size 5 -hls_delete_threshold 10 "
-           "-hls_flags delete_segments+omit_endlist+independent_segments "
+           "-f hls -hls_time 1 -hls_list_size 6 -hls_delete_threshold 20 "
+           "-hls_flags delete_segments+omit_endlist+independent_segments+temp_file "
            "-hls_segment_filename \"%s\" \"%s\" 2>\"%s\"",
-           g_cfg.bitrate, g_cfg.bitrate, g_cfg.fps * 2, g_cfg.fps * 2,
+           g_cfg.bitrate, g_cfg.bitrate, g_cfg.fps, g_cfg.fps,
            seg_pat, hls_out, log_path);
 #endif
 
@@ -1409,7 +1409,7 @@ static void server_delete_file(const char *target_chan, const char *remote_name)
 }
 
 typedef struct {
-  char name[128];
+  char name[264];
   long long size;
   long long mtime;
 } PushEntry;
@@ -1451,7 +1451,7 @@ static void *server_pusher_thread(void *arg) {
   long long last_m3u8_mtime = -1, last_m3u8_size = -1;
 
   while (g_running) {
-    sleep_ms(350);
+    sleep_ms(200);
     if (!g_running) break;
 
     /* 1. Upload any new or updated .ts segments first */
@@ -1463,7 +1463,7 @@ static void *server_pusher_thread(void *arg) {
     if (h != INVALID_HANDLE_VALUE) {
       do {
         if (!g_running) break;
-        char fp[760];
+        char fp[1024];
         snprintf(fp, sizeof(fp), "%s/%s", hls_dir, fd.cFileName);
         struct stat st;
         if (stat(fp, &st) == 0 && st.st_size > 0) {
@@ -1487,7 +1487,7 @@ static void *server_pusher_thread(void *arg) {
       while (g_running && (e = readdir(d)) != NULL) {
         const char *ext = strrchr(e->d_name, '.');
         if (!ext || strcmp(ext, ".ts") != 0) continue;
-        char fp[760];
+        char fp[1024];
         snprintf(fp, sizeof(fp), "%s/%s", hls_dir, e->d_name);
         struct stat st;
         if (stat(fp, &st) == 0 && st.st_size > 0) {

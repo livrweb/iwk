@@ -543,10 +543,12 @@ stream_helper --channel mrp --streamer "Mr. Pringle" --title "Drawing trees" --c
 
     if (window.Hls && Hls.isSupported()) {
       const hls = new Hls({
-        lowLatencyMode: true,
+        lowLatencyMode: false,
         liveSyncDurationCount: 3,
-        liveMaxLatencyDurationCount: 6,
-        backBufferLength: 30
+        liveMaxLatencyDurationCount: 7,
+        maxBufferLength: 12,
+        maxBufferHole: 0.5,
+        backBufferLength: 20
       });
       hls.loadSource(url);
       hls.attachMedia(v);
