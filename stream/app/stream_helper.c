@@ -92,6 +92,8 @@
 #endif
 
 #define DEFAULT_FIREBASE_URL "https://randomass-d006a-default-rtdb.firebaseio.com"
+#define DEFAULT_SERVER_URL   "https://liversprojects.uk"
+#define DEFAULT_STREAM_KEY   "iwk-live-2026"
 #define DEFAULT_PORT 8765
 #define DEFAULT_FPS 30
 #define DEFAULT_BITRATE "2500k"
@@ -109,10 +111,13 @@ typedef struct {
   char audio_dev[256];     /* optional audio capture device */
   char work_dir[512];      /* base dir containing hls/ and clips/ */
   char firebase_url[256];
-  char public_url[512];    /* set by --public-url or cloudflared */
+  char server_url[256];    /* direct ingest server (default: https://liversprojects.uk) */
+  char stream_key[128];    /* X-Stream-Key for /live-ingest/ */
+  char public_url[512];    /* set by --public-url, server, or cloudflared */
   char bitrate[32];
   int  port;
   int  fps;
+  bool use_server;
   bool use_tunnel;
   bool enable_firebase;
   bool enable_chat;
@@ -125,6 +130,7 @@ static sock_t g_server_sock = INVALID_SOCK;
 static int64_t g_started_at_ms = 0;
 static int g_viewer_count = 0;
 static int g_clip_count = 0;
+static int g_uploaded_segs = 0;
 
 /* Child process handles */
 #ifdef _WIN32
@@ -287,7 +293,9 @@ static void firebase_publish_state(bool live) {
   char hls_url[600] = "";
 
   mutex_lock(&g_lock);
-  if (g_cfg.public_url[0]) {
+  if (g_cfg.use_server) {
+    snprintf(hls_url, sizeof(hls_url), "%s/live/%s/stream.m3u8", g_cfg.server_url, g_cfg.channel);
+  } else if (g_cfg.public_url[0]) {
     snprintf(hls_url, sizeof(hls_url), "%s/hls/stream.m3u8", g_cfg.public_url);
   }
   json_escape(g_cfg.channel, e_chan, sizeof(e_chan));
@@ -332,7 +340,11 @@ static void firebase_register_clip(const char *clip_id, const char *title, const
   if (!g_cfg.enable_firebase) return;
   char clip_url[700];
   mutex_lock(&g_lock);
-  snprintf(clip_url, sizeof(clip_url), "%s/clips/%s", g_cfg.public_url, filename);
+  if (g_cfg.use_server) {
+    snprintf(clip_url, sizeof(clip_url), "%s/live/clips/%s", g_cfg.server_url, filename);
+  } else {
+    snprintf(clip_url, sizeof(clip_url), "%s/clips/%s", g_cfg.public_url, filename);
+  }
   mutex_unlock(&g_lock);
 
   char e_id[128], e_title[512], e_chan[64], e_streamer[128], e_url[1024];
@@ -1054,6 +1066,8 @@ static int cmp_str(const void *a, const void *b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
+static bool server_put_file(const char *target_chan, const char *local_path, const char *remote_name);
+
 static void record_clip(const char *clip_title) {
   char hls_dir[600];
   snprintf(hls_dir, sizeof(hls_dir), "%s/hls", g_cfg.work_dir);
@@ -1137,10 +1151,169 @@ static void record_clip(const char *clip_title) {
   if (rc == 0) {
     g_clip_count++;
     log_line("CLIP", "Saved %s", out_mp4);
-    firebase_register_clip(clip_id, title_use, fname, used * 2);
+    if (g_cfg.use_server) {
+      log_line("CLIP", "Uploading clip to %s/live/clips/%s ...", g_cfg.server_url, fname);
+      if (server_put_file("clips", out_mp4, fname)) {
+        firebase_register_clip(clip_id, title_use, fname, used * 2);
+      } else {
+        log_line("CLIP", "Upload to server failed.");
+      }
+    } else {
+      firebase_register_clip(clip_id, title_use, fname, used * 2);
+    }
   } else {
     log_line("CLIP", "FFmpeg clip stitch failed (code %d).", rc);
   }
+}
+
+/* ─────────────────────────── Direct Server Push (End-to-End HTTPS) ─────────────────────────── */
+
+static bool server_put_file(const char *target_chan, const char *local_path, const char *remote_name) {
+  char cmd[2048];
+#ifdef _WIN32
+  const char *null_out = ">NUL 2>NUL";
+#else
+  const char *null_out = ">/dev/null 2>/dev/null";
+#endif
+  snprintf(cmd, sizeof(cmd),
+           "curl -sS -f --max-time 12 -X PUT -H \"X-Stream-Key: %s\" "
+           "--data-binary \"@%s\" \"%s/live-ingest/%s/%s\" %s",
+           g_cfg.stream_key, local_path, g_cfg.server_url, target_chan, remote_name, null_out);
+  return system(cmd) == 0;
+}
+
+static void server_delete_file(const char *target_chan, const char *remote_name) {
+  char cmd[1024];
+#ifdef _WIN32
+  const char *null_out = ">NUL 2>NUL";
+#else
+  const char *null_out = ">/dev/null 2>/dev/null";
+#endif
+  snprintf(cmd, sizeof(cmd),
+           "curl -sS --max-time 6 -X DELETE -H \"X-Stream-Key: %s\" "
+           "\"%s/live-ingest/%s/%s\" %s",
+           g_cfg.stream_key, g_cfg.server_url, target_chan, remote_name, null_out);
+  int rc = system(cmd);
+  (void)rc;
+}
+
+typedef struct {
+  char name[128];
+  long long size;
+  long long mtime;
+} PushEntry;
+
+static PushEntry g_pushed[64];
+static int g_pushed_cnt = 0;
+
+static bool was_pushed(const char *name, long long size, long long mtime) {
+  for (int i = 0; i < g_pushed_cnt; i++) {
+    if (strcmp(g_pushed[i].name, name) == 0) {
+      return g_pushed[i].size == size && g_pushed[i].mtime == mtime;
+    }
+  }
+  return false;
+}
+
+static void mark_pushed(const char *name, long long size, long long mtime) {
+  for (int i = 0; i < g_pushed_cnt; i++) {
+    if (strcmp(g_pushed[i].name, name) == 0) {
+      g_pushed[i].size = size;
+      g_pushed[i].mtime = mtime;
+      return;
+    }
+  }
+  int slot = (g_pushed_cnt < 64) ? g_pushed_cnt++ : (g_uploaded_segs % 64);
+  snprintf(g_pushed[slot].name, sizeof(g_pushed[slot].name), "%s", name);
+  g_pushed[slot].size = size;
+  g_pushed[slot].mtime = mtime;
+}
+
+#ifdef _WIN32
+static unsigned __stdcall server_pusher_thread(void *arg) {
+#else
+static void *server_pusher_thread(void *arg) {
+#endif
+  (void)arg;
+  char hls_dir[600];
+  snprintf(hls_dir, sizeof(hls_dir), "%s/hls", g_cfg.work_dir);
+  long long last_m3u8_mtime = -1, last_m3u8_size = -1;
+
+  while (g_running) {
+    sleep_ms(350);
+    if (!g_running) break;
+
+    /* 1. Upload any new or updated .ts segments first */
+#ifdef _WIN32
+    char pat[620];
+    snprintf(pat, sizeof(pat), "%s\\*.ts", hls_dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+      do {
+        if (!g_running) break;
+        char fp[760];
+        snprintf(fp, sizeof(fp), "%s/%s", hls_dir, fd.cFileName);
+        struct stat st;
+        if (stat(fp, &st) == 0 && st.st_size > 0) {
+          if (!was_pushed(fd.cFileName, (long long)st.st_size, (long long)st.st_mtime)) {
+            if (server_put_file(g_cfg.channel, fp, fd.cFileName)) {
+              mark_pushed(fd.cFileName, (long long)st.st_size, (long long)st.st_mtime);
+              g_uploaded_segs++;
+              if (g_uploaded_segs == 1) {
+                log_line("LIVE", "First video segment uploaded directly to %s!", g_cfg.server_url);
+              }
+            }
+          }
+        }
+      } while (FindNextFileA(h, &fd));
+      FindClose(h);
+    }
+#else
+    DIR *d = opendir(hls_dir);
+    if (d) {
+      struct dirent *e;
+      while (g_running && (e = readdir(d)) != NULL) {
+        const char *ext = strrchr(e->d_name, '.');
+        if (!ext || strcmp(ext, ".ts") != 0) continue;
+        char fp[760];
+        snprintf(fp, sizeof(fp), "%s/%s", hls_dir, e->d_name);
+        struct stat st;
+        if (stat(fp, &st) == 0 && st.st_size > 0) {
+          if (!was_pushed(e->d_name, (long long)st.st_size, (long long)st.st_mtime)) {
+            if (server_put_file(g_cfg.channel, fp, e->d_name)) {
+              mark_pushed(e->d_name, (long long)st.st_size, (long long)st.st_mtime);
+              g_uploaded_segs++;
+              if (g_uploaded_segs == 1) {
+                log_line("LIVE", "First video segment uploaded directly to %s!", g_cfg.server_url);
+              }
+            }
+          }
+        }
+      }
+      closedir(d);
+    }
+#endif
+
+    /* 2. Upload stream.m3u8 right after its segments are on the server */
+    char m3u8_path[700];
+    snprintf(m3u8_path, sizeof(m3u8_path), "%s/stream.m3u8", hls_dir);
+    struct stat mst;
+    if (stat(m3u8_path, &mst) == 0 && mst.st_size > 0) {
+      if ((long long)mst.st_mtime != last_m3u8_mtime || (long long)mst.st_size != last_m3u8_size) {
+        if (server_put_file(g_cfg.channel, m3u8_path, "stream.m3u8")) {
+          last_m3u8_mtime = (long long)mst.st_mtime;
+          last_m3u8_size = (long long)mst.st_size;
+        }
+      }
+    }
+  }
+
+#ifdef _WIN32
+  return 0;
+#else
+  return NULL;
+#endif
 }
 
 /* ─────────────────────────── Background Sync & Chat Thread ─────────────────────────── */
@@ -1221,11 +1394,14 @@ static void print_usage(const char *prog) {
   printf("  --mode <mode>           screen | obs | file | test | external (default: screen)\n");
   printf("  --input <src>           Input file, OBS UDP/RTMP URL, or X11 display\n");
   printf("  --audio <device>        Audio capture device (dshow on Windows, pulse on Linux)\n");
+  printf("  --server <url>          Direct ingest server (default: %s)\n", DEFAULT_SERVER_URL);
+  printf("  --key <secret>          Stream key for direct server ingest\n");
+  printf("  --tunnel                Use cloudflared quick tunnel instead of direct server\n");
+  printf("  --no-server             Disable direct server push (LAN/localhost only)\n");
+  printf("  --public-url <url>      Use custom public URL (disables direct server & tunnel)\n");
   printf("  --port <num>            Local HTTP port (default: 8765)\n");
   printf("  --fps <num>             Capture framerate (default: 30)\n");
   printf("  --bitrate <rate>        Video bitrate (default: 2500k)\n");
-  printf("  --public-url <url>      Use custom public URL instead of cloudflared quick tunnel\n");
-  printf("  --no-tunnel             Do not launch cloudflared (LAN/localhost only)\n");
   printf("  --no-firebase           Disable Firebase RTDB sync (offline/local test)\n");
   printf("  --dir <path>            Working directory for hls/ and clips/ (default: .stream_data)\n");
   printf("  --help                  Show this help\n");
@@ -1238,7 +1414,7 @@ static void print_help_commands(void) {
   printf("  /cat <text>        Update stream category/game live\n");
   printf("  /clip [title]      Save last ~24s as MP4 clip & publish to liversprojects.uk/videos\n");
   printf("  /clear             Clear chat messages on this channel\n");
-  printf("  /status            Show tunnel URL, uptime, segments, viewers\n");
+  printf("  /status            Show live URL, uptime, segments, uploads, viewers\n");
   printf("  /help              Show commands\n");
   printf("  /stop or /quit     Go offline cleanly and exit\n\n");
 }
@@ -1252,10 +1428,13 @@ int main(int argc, char **argv) {
   strcpy(g_cfg.mode, "screen");
   strcpy(g_cfg.work_dir, ".stream_data");
   strcpy(g_cfg.firebase_url, DEFAULT_FIREBASE_URL);
+  strcpy(g_cfg.server_url, DEFAULT_SERVER_URL);
+  strcpy(g_cfg.stream_key, DEFAULT_STREAM_KEY);
   strcpy(g_cfg.bitrate, DEFAULT_BITRATE);
   g_cfg.port = DEFAULT_PORT;
   g_cfg.fps = DEFAULT_FPS;
-  g_cfg.use_tunnel = true;
+  g_cfg.use_server = true;
+  g_cfg.use_tunnel = false;
   g_cfg.enable_firebase = true;
   g_cfg.enable_chat = true;
 
@@ -1277,6 +1456,17 @@ int main(int argc, char **argv) {
       strncpy(g_cfg.input, argv[++i], sizeof(g_cfg.input) - 1);
     } else if (strcmp(argv[i], "--audio") == 0 && i + 1 < argc) {
       strncpy(g_cfg.audio_dev, argv[++i], sizeof(g_cfg.audio_dev) - 1);
+    } else if (strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
+      strncpy(g_cfg.server_url, argv[++i], sizeof(g_cfg.server_url) - 1);
+      g_cfg.use_server = true;
+      g_cfg.use_tunnel = false;
+    } else if (strcmp(argv[i], "--key") == 0 && i + 1 < argc) {
+      strncpy(g_cfg.stream_key, argv[++i], sizeof(g_cfg.stream_key) - 1);
+    } else if (strcmp(argv[i], "--tunnel") == 0) {
+      g_cfg.use_tunnel = true;
+      g_cfg.use_server = false;
+    } else if (strcmp(argv[i], "--no-server") == 0) {
+      g_cfg.use_server = false;
     } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
       g_cfg.port = atoi(argv[++i]);
     } else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) {
@@ -1286,6 +1476,7 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[i], "--public-url") == 0 && i + 1 < argc) {
       strncpy(g_cfg.public_url, argv[++i], sizeof(g_cfg.public_url) - 1);
       g_cfg.use_tunnel = false;
+      g_cfg.use_server = false;
     } else if (strcmp(argv[i], "--no-tunnel") == 0) {
       g_cfg.use_tunnel = false;
     } else if (strcmp(argv[i], "--no-firebase") == 0) {
@@ -1311,7 +1502,9 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  if (!g_cfg.use_tunnel && !g_cfg.public_url[0]) {
+  if (g_cfg.use_server) {
+    snprintf(g_cfg.public_url, sizeof(g_cfg.public_url), "%s/live/%s", g_cfg.server_url, g_cfg.channel);
+  } else if (!g_cfg.use_tunnel && !g_cfg.public_url[0]) {
     snprintf(g_cfg.public_url, sizeof(g_cfg.public_url), "http://127.0.0.1:%d", g_cfg.port);
   }
 
@@ -1338,11 +1531,14 @@ int main(int argc, char **argv) {
   ensure_dir(sub_clips);
 
   printf("\n============================================================\n");
-  printf("  LIVER / IWK STREAM HELPER (C11)\n");
+  printf("  LIVER / IWK STREAM HELPER (C11 — Direct Server Mode)\n");
   printf("  Channel : %s (%s)\n", g_cfg.channel, g_cfg.streamer);
   printf("  Title   : %s\n", g_cfg.title);
   printf("  Category: %s\n", g_cfg.category);
   printf("  Mode    : %s @ %dfps (%s)\n", g_cfg.mode, g_cfg.fps, g_cfg.bitrate);
+  if (g_cfg.use_server) {
+    printf("  Target  : %s/live/%s/stream.m3u8 (direct)\n", g_cfg.server_url, g_cfg.channel);
+  }
   printf("============================================================\n\n");
 
   if (!start_http_server()) {
@@ -1351,8 +1547,9 @@ int main(int argc, char **argv) {
   }
 
   /* Launch HTTP accept thread */
-  thread_t th_http, th_sync, th_tunnel;
+  thread_t th_http, th_sync, th_tunnel, th_push;
   bool has_tunnel_thread = false;
+  bool has_push_thread = false;
 
 #ifdef _WIN32
   th_http = (HANDLE)_beginthreadex(NULL, 0, http_server_thread, NULL, 0, NULL);
@@ -1362,7 +1559,16 @@ int main(int argc, char **argv) {
 
   start_ffmpeg();
 
-  if (g_cfg.use_tunnel) {
+  if (g_cfg.use_server) {
+    log_line("DIRECT", "Pushing end-to-end directly to %s/live/%s/stream.m3u8", g_cfg.server_url, g_cfg.channel);
+    firebase_publish_state(true);
+#ifdef _WIN32
+    th_push = (HANDLE)_beginthreadex(NULL, 0, server_pusher_thread, NULL, 0, NULL);
+#else
+    pthread_create(&th_push, NULL, server_pusher_thread, NULL);
+#endif
+    has_push_thread = true;
+  } else if (g_cfg.use_tunnel) {
     if (start_cloudflared()) {
 #ifdef _WIN32
       th_tunnel = (HANDLE)_beginthreadex(NULL, 0, tunnel_reader_thread, NULL, 0, NULL);
@@ -1418,9 +1624,9 @@ int main(int argc, char **argv) {
       log_line("CHAT", "Cleared channel chat.");
     } else if (strcmp(line, "/status") == 0) {
       int64_t up = (now_ms() - g_started_at_ms) / 1000;
-      log_line("STATUS", "channel=%s | uptime=%llds | viewers=%d | segments=%d | clips=%d | url=%s",
-               g_cfg.channel, (long long)up, g_viewer_count, count_hls_segments(), g_clip_count,
-               g_cfg.public_url[0] ? g_cfg.public_url : "(waiting for tunnel)");
+      log_line("STATUS", "channel=%s | uptime=%llds | viewers=%d | segments=%d | uploaded=%d | clips=%d | url=%s",
+               g_cfg.channel, (long long)up, g_viewer_count, count_hls_segments(), g_uploaded_segs, g_clip_count,
+               g_cfg.public_url[0] ? g_cfg.public_url : "(waiting)");
     } else {
       const char *msg = (strncmp(line, "/say ", 5) == 0) ? (line + 5) : line;
       firebase_send_chat(msg);
@@ -1431,6 +1637,9 @@ int main(int argc, char **argv) {
   log_line("EXIT", "Going offline and cleaning up...");
   initiate_shutdown();
   firebase_publish_state(false);
+  if (g_cfg.use_server) {
+    server_delete_file(g_cfg.channel, "stream.m3u8");
+  }
   stop_ffmpeg();
   stop_cloudflared();
 
@@ -1439,6 +1648,10 @@ int main(int argc, char **argv) {
   CloseHandle(th_http);
   WaitForSingleObject(th_sync, 1500);
   CloseHandle(th_sync);
+  if (has_push_thread) {
+    WaitForSingleObject(th_push, 2000);
+    CloseHandle(th_push);
+  }
   if (has_tunnel_thread) {
     WaitForSingleObject(th_tunnel, 1500);
     CloseHandle(th_tunnel);
@@ -1447,6 +1660,7 @@ int main(int argc, char **argv) {
 #else
   pthread_join(th_http, NULL);
   pthread_join(th_sync, NULL);
+  if (has_push_thread) pthread_join(th_push, NULL);
   if (has_tunnel_thread) pthread_join(th_tunnel, NULL);
 #endif
 
