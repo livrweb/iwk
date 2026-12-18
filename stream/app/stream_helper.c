@@ -762,7 +762,7 @@ static void build_ffmpeg_command(char *cmd, size_t cmd_sz) {
   snprintf(log_path, sizeof(log_path), "%s/ffmpeg.log", g_cfg.work_dir);
 
   /* Common low-latency HLS output flags (keep 15 segments on disk for /clip, 5 in live playlist) */
-  char out_flags[1800];
+  char out_flags[2400];
   snprintf(out_flags, sizeof(out_flags),
            "-vf \"scale=trunc(iw/2)*2:trunc(ih/2)*2\" "
            "-c:v libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p "
@@ -836,7 +836,7 @@ static bool start_ffmpeg(void) {
     return true;
   }
 
-  char cmd[3072];
+  char cmd[4096];
   build_ffmpeg_command(cmd, sizeof(cmd));
   log_line("FFMPEG", "Starting (%s mode)...", g_cfg.mode);
 
@@ -886,8 +886,8 @@ static void stop_ffmpeg(void) {
 static bool start_cloudflared(void) {
   if (!g_cfg.use_tunnel) return true;
   char cmd[512];
-  snprintf(cmd, sizeof(cmd), "cloudflared tunnel --no-autoupdate --url http://127.0.0.1:%d", g_cfg.port);
-  log_line("TUNNEL", "Starting Cloudflare Quick Tunnel...");
+  snprintf(cmd, sizeof(cmd), "cloudflared tunnel --no-autoupdate --protocol http2 --url http://127.0.0.1:%d", g_cfg.port);
+  log_line("TUNNEL", "Starting Cloudflare Quick Tunnel (HTTP/2)...");
 
 #ifdef _WIN32
   SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
