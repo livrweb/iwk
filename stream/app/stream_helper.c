@@ -47,6 +47,7 @@
   #include <io.h>
   #ifdef _MSC_VER
     #pragma comment(lib, "ws2_32.lib")
+    #pragma comment(lib, "user32.lib")
   #endif
   typedef SOCKET sock_t;
   #define INVALID_SOCK INVALID_SOCKET
@@ -117,6 +118,9 @@ typedef struct {
   char bitrate[32];
   int  port;
   int  fps;
+  int  screen_index;       /* -1 = auto/prompt if >1, 0 = all, 1..N = specific monitor */
+  bool cap_region;
+  int  cap_x, cap_y, cap_w, cap_h;
   bool use_server;
   bool use_tunnel;
   bool enable_firebase;
@@ -799,6 +803,129 @@ static bool start_http_server(void) {
   return true;
 }
 
+/* ─────────────────────────── Multi-Monitor Detection & Selection ─────────────────────────── */
+
+typedef struct {
+  char name[64];
+  int x, y, w, h;
+  bool primary;
+} MonitorInfo;
+
+#define MAX_MONITORS 16
+static MonitorInfo g_monitors[MAX_MONITORS];
+static int g_monitor_count = 0;
+
+#ifdef _WIN32
+static BOOL CALLBACK enum_monitor_cb(HMONITOR hMon, HDC hdc, LPRECT lprc, LPARAM data) {
+  (void)hdc; (void)lprc; (void)data;
+  if (g_monitor_count >= MAX_MONITORS) return FALSE;
+  MONITORINFOEXA mi;
+  memset(&mi, 0, sizeof(mi));
+  mi.cbSize = sizeof(mi);
+  if (GetMonitorInfoA(hMon, (LPMONITORINFO)&mi)) {
+    MonitorInfo *m = &g_monitors[g_monitor_count++];
+    snprintf(m->name, sizeof(m->name), "Monitor %d%s",
+             g_monitor_count, (mi.dwFlags & MONITORINFOF_PRIMARY) ? " (Primary)" : "");
+    m->x = mi.rcMonitor.left;
+    m->y = mi.rcMonitor.top;
+    m->w = mi.rcMonitor.right - mi.rcMonitor.left;
+    m->h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    m->primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+  }
+  return TRUE;
+}
+
+static void detect_monitors(void) {
+  g_monitor_count = 0;
+  EnumDisplayMonitors(NULL, NULL, enum_monitor_cb, 0);
+}
+#else
+static void detect_monitors(void) {
+  g_monitor_count = 0;
+  FILE *fp = popen_cmd("xrandr --query 2>/dev/null", "r");
+  if (!fp) return;
+  char line[512];
+  while (fgets(line, sizeof(line), fp) && g_monitor_count < MAX_MONITORS) {
+    if (!strstr(line, " connected")) continue;
+    char name[64] = "";
+    if (sscanf(line, "%63s", name) != 1) continue;
+    bool is_primary = strstr(line, " primary ") != NULL;
+    /* Find WxH+X+Y token */
+    const char *p = line;
+    int w = 0, h = 0, x = 0, y = 0;
+    bool found = false;
+    while (*p) {
+      if (isdigit((unsigned char)*p)) {
+        if (sscanf(p, "%dx%d+%d+%d", &w, &h, &x, &y) == 4 && w > 100 && h > 100) {
+          found = true;
+          break;
+        }
+      }
+      p++;
+    }
+    if (found) {
+      MonitorInfo *m = &g_monitors[g_monitor_count++];
+      snprintf(m->name, sizeof(m->name), "%s%s", name, is_primary ? " (Primary)" : "");
+      m->x = x; m->y = y; m->w = w; m->h = h;
+      m->primary = is_primary;
+    }
+  }
+  pclose_cmd(fp);
+}
+#endif
+
+static void select_screen_if_needed(void) {
+  if (strcmp(g_cfg.mode, "screen") != 0) return;
+  detect_monitors();
+  if (g_monitor_count <= 1) {
+    /* Only 0 or 1 monitor detected — no prompt needed */
+    return;
+  }
+
+  int choice = g_cfg.screen_index;
+  if (choice < 0) {
+    int def_idx = 1;
+    for (int i = 0; i < g_monitor_count; i++) {
+      if (g_monitors[i].primary) { def_idx = i + 1; break; }
+    }
+    printf("Multiple screens detected:\n");
+    for (int i = 0; i < g_monitor_count; i++) {
+      printf("  [%d] %s: %dx%d at (%d,%d)\n",
+             i + 1, g_monitors[i].name, g_monitors[i].w, g_monitors[i].h,
+             g_monitors[i].x, g_monitors[i].y);
+    }
+    printf("  [0] All screens (full desktop)\n");
+    printf("Select screen [%d]: ", def_idx);
+    fflush(stdout);
+
+    char buf[64];
+    if (fgets(buf, sizeof(buf), stdin) != NULL) {
+      trim_newline(buf);
+      if (buf[0] == '\0') {
+        choice = def_idx;
+      } else {
+        choice = atoi(buf);
+      }
+    } else {
+      choice = def_idx;
+    }
+  }
+
+  if (choice >= 1 && choice <= g_monitor_count) {
+    MonitorInfo *m = &g_monitors[choice - 1];
+    g_cfg.cap_region = true;
+    g_cfg.cap_x = m->x;
+    g_cfg.cap_y = m->y;
+    g_cfg.cap_w = m->w;
+    g_cfg.cap_h = m->h;
+    log_line("SCREEN", "Capturing [%d] %s (%dx%d at %d,%d)",
+             choice, m->name, m->w, m->h, m->x, m->y);
+  } else {
+    g_cfg.cap_region = false;
+    log_line("SCREEN", "Capturing all screens (full desktop)");
+  }
+}
+
 /* ─────────────────────────── Process Management (FFmpeg & cloudflared) ─────────────────────────── */
 
 static void build_ffmpeg_command(char *cmd, size_t cmd_sz) {
@@ -844,33 +971,46 @@ static void build_ffmpeg_command(char *cmd, size_t cmd_sz) {
   } else {
     /* mode == "screen" */
 #ifdef _WIN32
+    char reg[160] = "";
+    if (g_cfg.cap_region) {
+      snprintf(reg, sizeof(reg), "-offset_x %d -offset_y %d -video_size %dx%d ",
+               g_cfg.cap_x, g_cfg.cap_y, g_cfg.cap_w, g_cfg.cap_h);
+    }
     if (g_cfg.audio_dev[0]) {
       snprintf(cmd, cmd_sz,
                "%sffmpeg -hide_banner -loglevel warning "
-               "-f gdigrab -draw_mouse 0 -framerate %d -i desktop "
+               "-f gdigrab -draw_mouse 0 -framerate %d %s-i desktop "
                "-f dshow -i audio=\"%s\" %s",
-               sh, g_cfg.fps, g_cfg.audio_dev, out_flags);
+               sh, g_cfg.fps, reg, g_cfg.audio_dev, out_flags);
     } else {
       snprintf(cmd, cmd_sz,
                "%sffmpeg -hide_banner -loglevel warning "
-               "-f gdigrab -draw_mouse 0 -framerate %d -i desktop "
+               "-f gdigrab -draw_mouse 0 -framerate %d %s-i desktop "
                "-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 %s",
-               sh, g_cfg.fps, out_flags);
+               sh, g_cfg.fps, reg, out_flags);
     }
 #else
     const char *disp = g_cfg.input[0] ? g_cfg.input : (getenv("DISPLAY") ? getenv("DISPLAY") : ":0.0");
+    char src_disp[256];
+    char vsize[64] = "";
+    if (g_cfg.cap_region) {
+      snprintf(vsize, sizeof(vsize), "-video_size %dx%d ", g_cfg.cap_w, g_cfg.cap_h);
+      snprintf(src_disp, sizeof(src_disp), "%s+%d,%d", disp, g_cfg.cap_x, g_cfg.cap_y);
+    } else {
+      snprintf(src_disp, sizeof(src_disp), "%s", disp);
+    }
     if (g_cfg.audio_dev[0]) {
       snprintf(cmd, cmd_sz,
                "%sffmpeg -hide_banner -loglevel warning "
-               "-f x11grab -framerate %d -i \"%s\" "
+               "-f x11grab -framerate %d %s-i \"%s\" "
                "-f pulse -i \"%s\" %s",
-               sh, g_cfg.fps, disp, g_cfg.audio_dev, out_flags);
+               sh, g_cfg.fps, vsize, src_disp, g_cfg.audio_dev, out_flags);
     } else {
       snprintf(cmd, cmd_sz,
                "%sffmpeg -hide_banner -loglevel warning "
-               "-f x11grab -framerate %d -i \"%s\" "
+               "-f x11grab -framerate %d %s-i \"%s\" "
                "-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 %s",
-               sh, g_cfg.fps, disp, out_flags);
+               sh, g_cfg.fps, vsize, src_disp, out_flags);
     }
 #endif
   }
@@ -1392,6 +1532,7 @@ static void print_usage(const char *prog) {
   printf("  --title <text>          Initial stream title\n");
   printf("  --cat <text>            Initial category / game\n");
   printf("  --mode <mode>           screen | obs | file | test | external (default: screen)\n");
+  printf("  --screen <num>          Monitor number (1..N, or 0 for all; prompts if >1)\n");
   printf("  --input <src>           Input file, OBS UDP/RTMP URL, or X11 display\n");
   printf("  --audio <device>        Audio capture device (dshow on Windows, pulse on Linux)\n");
   printf("  --server <url>          Direct ingest server (default: %s)\n", DEFAULT_SERVER_URL);
@@ -1433,6 +1574,7 @@ int main(int argc, char **argv) {
   strcpy(g_cfg.bitrate, DEFAULT_BITRATE);
   g_cfg.port = DEFAULT_PORT;
   g_cfg.fps = DEFAULT_FPS;
+  g_cfg.screen_index = -1;
   g_cfg.use_server = true;
   g_cfg.use_tunnel = false;
   g_cfg.enable_firebase = true;
@@ -1452,6 +1594,8 @@ int main(int argc, char **argv) {
       strncpy(g_cfg.category, argv[++i], sizeof(g_cfg.category) - 1);
     } else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
       strncpy(g_cfg.mode, argv[++i], sizeof(g_cfg.mode) - 1);
+    } else if (strcmp(argv[i], "--screen") == 0 && i + 1 < argc) {
+      g_cfg.screen_index = atoi(argv[++i]);
     } else if (strcmp(argv[i], "--input") == 0 && i + 1 < argc) {
       strncpy(g_cfg.input, argv[++i], sizeof(g_cfg.input) - 1);
     } else if (strcmp(argv[i], "--audio") == 0 && i + 1 < argc) {
@@ -1557,6 +1701,7 @@ int main(int argc, char **argv) {
   pthread_create(&th_http, NULL, http_server_thread, NULL);
 #endif
 
+  select_screen_if_needed();
   start_ffmpeg();
 
   if (g_cfg.use_server) {
