@@ -741,7 +741,7 @@ stream_helper --channel mrp --streamer "Mr. Pringle" --title "Drawing trees" --c
   async function pollChat() {
     for (const ch of ['liver', 'mrp']) {
       try {
-        const r = await fetch(`${DB}/streams/chat/${ch}.json?orderBy=%22ts%22&limitToLast=50`, { cache: 'no-store' });
+        const r = await fetch(`${DB}/streams/chat/${ch}.json?orderBy=%22%24key%22&limitToLast=50`, { cache: 'no-store' });
         if (!r.ok) continue;
         const data = await r.json();
         chatCache[ch] = (data && typeof data === 'object') ? data : {};

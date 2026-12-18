@@ -233,6 +233,89 @@ static void trim_newline(char *s) {
   while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r')) s[--n] = '\0';
 }
 
+/* ─────────────────────────── Hidden Subprocess Helper (No cmd.exe on Windows) ─────────────────────────── */
+
+static int run_hidden_cmd(const char *cmd, char *out_buf, size_t out_sz) {
+  if (out_buf && out_sz > 0) out_buf[0] = '\0';
+#ifdef _WIN32
+  SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+  HANDLE rd = NULL, wr = NULL;
+  HANDLE nul = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_READ,
+                           &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (out_buf && out_sz > 1) {
+    if (!CreatePipe(&rd, &wr, &sa, 0)) {
+      if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+      return -1;
+    }
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+  }
+
+  STARTUPINFOA si;
+  memset(&si, 0, sizeof(si));
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  si.hStdOutput = wr ? wr : (nul != INVALID_HANDLE_VALUE ? nul : NULL);
+  si.hStdError  = (nul != INVALID_HANDLE_VALUE ? nul : NULL);
+
+  char *mutable_cmd = _strdup(cmd);
+  if (!mutable_cmd) {
+    if (rd) CloseHandle(rd);
+    if (wr) CloseHandle(wr);
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    return -1;
+  }
+
+  PROCESS_INFORMATION pi;
+  memset(&pi, 0, sizeof(pi));
+  BOOL ok = CreateProcessA(NULL, mutable_cmd, NULL, NULL, TRUE,
+                           CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+  free(mutable_cmd);
+  if (wr) CloseHandle(wr);
+  if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+  if (!ok) {
+    if (rd) CloseHandle(rd);
+    return -1;
+  }
+
+  if (rd && out_buf && out_sz > 1) {
+    size_t total = 0;
+    DWORD got = 0;
+    while (total + 1 < out_sz &&
+           ReadFile(rd, out_buf + total, (DWORD)(out_sz - 1 - total), &got, NULL) && got > 0) {
+      total += got;
+    }
+    out_buf[total] = '\0';
+    CloseHandle(rd);
+  }
+
+  WaitForSingleObject(pi.hProcess, 15000);
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hProcess);
+  CloseHandle(pi.hThread);
+  return (int)code;
+#else
+  char full[2200];
+  snprintf(full, sizeof(full), "%s 2>/dev/null", cmd);
+  FILE *fp = popen_cmd(full, "r");
+  if (!fp) return -1;
+  if (out_buf && out_sz > 1) {
+    size_t total = 0, n;
+    while ((n = fread(out_buf + total, 1, out_sz - 1 - total, fp)) > 0) {
+      total += n;
+      if (total >= out_sz - 1) break;
+    }
+    out_buf[total] = '\0';
+  } else {
+    char drain[256];
+    while (fread(drain, 1, sizeof(drain), fp) > 0) {}
+  }
+  return pclose_cmd(fp);
+#endif
+}
+
 /* ─────────────────────────── Firebase RTDB via curl CLI ─────────────────────────── */
 
 static bool firebase_request(const char *method, const char *path, const char *json_body,
@@ -251,43 +334,19 @@ static bool firebase_request(const char *method, const char *path, const char *j
   }
 
   char cmd[2048];
-#ifdef _WIN32
-  const char *null_err = "2>NUL";
-#else
-  const char *null_err = "2>/dev/null";
-#endif
-
   if (json_body) {
     snprintf(cmd, sizeof(cmd),
-             "curl -sS --max-time 8 -X %s -H \"Content-Type: application/json\" --data-binary \"@%s\" \"%s/%s\" %s",
-             method, tmp_file, g_cfg.firebase_url, path, null_err);
+             "curl -sS --max-time 8 -X %s -H \"Content-Type: application/json\" --data-binary \"@%s\" \"%s/%s\"",
+             method, tmp_file, g_cfg.firebase_url, path);
   } else {
     snprintf(cmd, sizeof(cmd),
-             "curl -sS --max-time 8 -X %s \"%s/%s\" %s",
-             method, g_cfg.firebase_url, path, null_err);
+             "curl -sS --max-time 8 -X %s \"%s/%s\"",
+             method, g_cfg.firebase_url, path);
   }
 
-  FILE *fp = popen_cmd(cmd, "r");
-  bool ok = false;
-  if (fp) {
-    size_t total = 0;
-    if (resp_buf && resp_sz > 1) {
-      size_t n;
-      while ((n = fread(resp_buf + total, 1, resp_sz - 1 - total, fp)) > 0) {
-        total += n;
-        if (total >= resp_sz - 1) break;
-      }
-      resp_buf[total] = '\0';
-    } else {
-      char drain[256];
-      while (fread(drain, 1, sizeof(drain), fp) > 0) {}
-    }
-    int rc = pclose_cmd(fp);
-    ok = (rc == 0);
-  }
-
+  int rc = run_hidden_cmd(cmd, resp_buf, resp_sz);
   if (tmp_file[0]) remove(tmp_file);
-  return ok;
+  return rc == 0;
 }
 
 static void firebase_publish_state(bool live) {
@@ -411,7 +470,7 @@ static bool extract_json_string(const char *obj, const char *key, char *out, siz
 
 static void poll_firebase_chat(bool initial_load) {
   char path[256];
-  snprintf(path, sizeof(path), "streams/chat/%s.json?orderBy=%%22ts%%22&limitToLast=20", g_cfg.channel);
+  snprintf(path, sizeof(path), "streams/chat/%s.json?orderBy=%%22%%24key%%22&limitToLast=20", g_cfg.channel);
   char buf[16384];
   if (!firebase_request("GET", path, NULL, buf, sizeof(buf))) return;
   if (buf[0] != '{') return;
@@ -936,6 +995,19 @@ static void build_ffmpeg_command(char *cmd, size_t cmd_sz) {
 
   /* Common low-latency HLS output flags (keep 15 segments on disk for /clip, 5 in live playlist) */
   char out_flags[2400];
+#ifdef _WIN32
+  (void)log_path;
+  snprintf(out_flags, sizeof(out_flags),
+           "-vf \"scale=trunc(iw/2)*2:trunc(ih/2)*2\" "
+           "-c:v libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p "
+           "-b:v %s -maxrate %s -bufsize 5000k -g %d -keyint_min %d -sc_threshold 0 "
+           "-c:a aac -b:a 128k -ar 44100 "
+           "-f hls -hls_time 2 -hls_list_size 5 -hls_delete_threshold 10 "
+           "-hls_flags delete_segments+omit_endlist+independent_segments "
+           "-hls_segment_filename \"%s\" \"%s\"",
+           g_cfg.bitrate, g_cfg.bitrate, g_cfg.fps * 2, g_cfg.fps * 2,
+           seg_pat, hls_out);
+#else
   snprintf(out_flags, sizeof(out_flags),
            "-vf \"scale=trunc(iw/2)*2:trunc(ih/2)*2\" "
            "-c:v libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p "
@@ -946,28 +1018,23 @@ static void build_ffmpeg_command(char *cmd, size_t cmd_sz) {
            "-hls_segment_filename \"%s\" \"%s\" 2>\"%s\"",
            g_cfg.bitrate, g_cfg.bitrate, g_cfg.fps * 2, g_cfg.fps * 2,
            seg_pat, hls_out, log_path);
-
-#ifdef _WIN32
-  const char *sh = "cmd /c ";
-#else
-  const char *sh = "";
 #endif
 
   if (strcmp(g_cfg.mode, "test") == 0) {
     snprintf(cmd, cmd_sz,
-             "%sffmpeg -hide_banner -loglevel warning -re "
+             "ffmpeg -hide_banner -loglevel warning -re "
              "-f lavfi -i \"testsrc2=size=1280x720:rate=%d\" "
              "-f lavfi -i \"sine=frequency=440:sample_rate=44100\" "
-             "%s", sh, g_cfg.fps, out_flags);
+             "%s", g_cfg.fps, out_flags);
   } else if (strcmp(g_cfg.mode, "file") == 0) {
     snprintf(cmd, cmd_sz,
-             "%sffmpeg -hide_banner -loglevel warning -re -stream_loop -1 -i \"%s\" %s",
-             sh, g_cfg.input, out_flags);
+             "ffmpeg -hide_banner -loglevel warning -re -stream_loop -1 -i \"%s\" %s",
+             g_cfg.input, out_flags);
   } else if (strcmp(g_cfg.mode, "obs") == 0) {
     const char *src = g_cfg.input[0] ? g_cfg.input : "udp://127.0.0.1:10000?overrun_nonfatal=1&fifo_size=50000000";
     snprintf(cmd, cmd_sz,
-             "%sffmpeg -hide_banner -loglevel warning -i \"%s\" %s",
-             sh, src, out_flags);
+             "ffmpeg -hide_banner -loglevel warning -i \"%s\" %s",
+             src, out_flags);
   } else {
     /* mode == "screen" */
 #ifdef _WIN32
@@ -978,16 +1045,16 @@ static void build_ffmpeg_command(char *cmd, size_t cmd_sz) {
     }
     if (g_cfg.audio_dev[0]) {
       snprintf(cmd, cmd_sz,
-               "%sffmpeg -hide_banner -loglevel warning "
+               "ffmpeg -hide_banner -loglevel warning "
                "-f gdigrab -draw_mouse 0 -framerate %d %s-i desktop "
                "-f dshow -i audio=\"%s\" %s",
-               sh, g_cfg.fps, reg, g_cfg.audio_dev, out_flags);
+               g_cfg.fps, reg, g_cfg.audio_dev, out_flags);
     } else {
       snprintf(cmd, cmd_sz,
-               "%sffmpeg -hide_banner -loglevel warning "
+               "ffmpeg -hide_banner -loglevel warning "
                "-f gdigrab -draw_mouse 0 -framerate %d %s-i desktop "
                "-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 %s",
-               sh, g_cfg.fps, reg, out_flags);
+               g_cfg.fps, reg, out_flags);
     }
 #else
     const char *disp = g_cfg.input[0] ? g_cfg.input : (getenv("DISPLAY") ? getenv("DISPLAY") : ":0.0");
@@ -1001,16 +1068,16 @@ static void build_ffmpeg_command(char *cmd, size_t cmd_sz) {
     }
     if (g_cfg.audio_dev[0]) {
       snprintf(cmd, cmd_sz,
-               "%sffmpeg -hide_banner -loglevel warning "
+               "ffmpeg -hide_banner -loglevel warning "
                "-f x11grab -framerate %d %s-i \"%s\" "
                "-f pulse -i \"%s\" %s",
-               sh, g_cfg.fps, vsize, src_disp, g_cfg.audio_dev, out_flags);
+               g_cfg.fps, vsize, src_disp, g_cfg.audio_dev, out_flags);
     } else {
       snprintf(cmd, cmd_sz,
-               "%sffmpeg -hide_banner -loglevel warning "
+               "ffmpeg -hide_banner -loglevel warning "
                "-f x11grab -framerate %d %s-i \"%s\" "
                "-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 %s",
-               sh, g_cfg.fps, vsize, src_disp, out_flags);
+               g_cfg.fps, vsize, src_disp, out_flags);
     }
 #endif
   }
@@ -1027,11 +1094,26 @@ static bool start_ffmpeg(void) {
   log_line("FFMPEG", "Starting (%s mode)...", g_cfg.mode);
 
 #ifdef _WIN32
+  SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+  char log_path[600];
+  snprintf(log_path, sizeof(log_path), "%s/ffmpeg.log", g_cfg.work_dir);
+  HANDLE hlog = CreateFileA(log_path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
   STARTUPINFOA si;
   memset(&si, 0, sizeof(si));
   si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+  if (hlog != INVALID_HANDLE_VALUE) {
+    si.dwFlags |= STARTF_USESTDHANDLES;
+    si.hStdOutput = hlog;
+    si.hStdError = hlog;
+  }
   memset(&g_ffmpeg_proc, 0, sizeof(g_ffmpeg_proc));
-  if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &g_ffmpeg_proc)) {
+  BOOL ok = CreateProcessA(NULL, cmd, NULL, NULL, hlog != INVALID_HANDLE_VALUE,
+                           CREATE_NO_WINDOW, NULL, NULL, &si, &g_ffmpeg_proc);
+  if (hlog != INVALID_HANDLE_VALUE) CloseHandle(hlog);
+  if (!ok) {
     log_line("ERR", "Failed to start ffmpeg.exe (make sure ffmpeg is in PATH)");
     return false;
   }
@@ -1285,7 +1367,7 @@ static void record_clip(const char *clip_title) {
            list_path, out_mp4);
 
   log_line("CLIP", "Stitching last %d segments (~%ds)...", used, used * 2);
-  int rc = system(cmd);
+  int rc = run_hidden_cmd(cmd, NULL, 0);
   remove(list_path);
 
   if (rc == 0) {
@@ -1310,31 +1392,20 @@ static void record_clip(const char *clip_title) {
 
 static bool server_put_file(const char *target_chan, const char *local_path, const char *remote_name) {
   char cmd[2048];
-#ifdef _WIN32
-  const char *null_out = ">NUL 2>NUL";
-#else
-  const char *null_out = ">/dev/null 2>/dev/null";
-#endif
   snprintf(cmd, sizeof(cmd),
            "curl -sS -f --max-time 12 -X PUT -H \"X-Stream-Key: %s\" "
-           "--data-binary \"@%s\" \"%s/live-ingest/%s/%s\" %s",
-           g_cfg.stream_key, local_path, g_cfg.server_url, target_chan, remote_name, null_out);
-  return system(cmd) == 0;
+           "--data-binary \"@%s\" \"%s/live-ingest/%s/%s\"",
+           g_cfg.stream_key, local_path, g_cfg.server_url, target_chan, remote_name);
+  return run_hidden_cmd(cmd, NULL, 0) == 0;
 }
 
 static void server_delete_file(const char *target_chan, const char *remote_name) {
   char cmd[1024];
-#ifdef _WIN32
-  const char *null_out = ">NUL 2>NUL";
-#else
-  const char *null_out = ">/dev/null 2>/dev/null";
-#endif
   snprintf(cmd, sizeof(cmd),
            "curl -sS --max-time 6 -X DELETE -H \"X-Stream-Key: %s\" "
-           "\"%s/live-ingest/%s/%s\" %s",
-           g_cfg.stream_key, g_cfg.server_url, target_chan, remote_name, null_out);
-  int rc = system(cmd);
-  (void)rc;
+           "\"%s/live-ingest/%s/%s\"",
+           g_cfg.stream_key, g_cfg.server_url, target_chan, remote_name);
+  (void)run_hidden_cmd(cmd, NULL, 0);
 }
 
 typedef struct {
