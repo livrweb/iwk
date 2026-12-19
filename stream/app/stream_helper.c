@@ -1031,10 +1031,34 @@ static void build_ffmpeg_command(char *cmd, size_t cmd_sz) {
              "ffmpeg -hide_banner -loglevel warning -re -stream_loop -1 -i \"%s\" %s",
              g_cfg.input, out_flags);
   } else if (strcmp(g_cfg.mode, "obs") == 0) {
-    const char *src = g_cfg.input[0] ? g_cfg.input : "udp://127.0.0.1:10000?overrun_nonfatal=1&fifo_size=50000000";
-    snprintf(cmd, cmd_sz,
-             "ffmpeg -hide_banner -loglevel warning -i \"%s\" %s",
-             src, out_flags);
+    char rtmp_default[256];
+    snprintf(rtmp_default, sizeof(rtmp_default), "rtmp://127.0.0.1:1935/live/%s", g_cfg.channel);
+    const char *src = g_cfg.input[0] ? g_cfg.input : rtmp_default;
+    char obs_hls[1600];
+#ifdef _WIN32
+    snprintf(obs_hls, sizeof(obs_hls),
+             "-c:v copy -c:a copy "
+             "-f hls -hls_time 2 -hls_list_size 6 -hls_delete_threshold 20 "
+             "-hls_flags delete_segments+omit_endlist+independent_segments+temp_file "
+             "-hls_segment_filename \"%s\" \"%s\"",
+             seg_pat, hls_out);
+#else
+    snprintf(obs_hls, sizeof(obs_hls),
+             "-c:v copy -c:a copy "
+             "-f hls -hls_time 2 -hls_list_size 6 -hls_delete_threshold 20 "
+             "-hls_flags delete_segments+omit_endlist+independent_segments+temp_file "
+             "-hls_segment_filename \"%s\" \"%s\" 2>\"%s\"",
+             seg_pat, hls_out, log_path);
+#endif
+    if (strncmp(src, "rtmp://", 7) == 0) {
+      snprintf(cmd, cmd_sz,
+               "ffmpeg -hide_banner -loglevel warning -listen 1 -f flv -i \"%s\" %s",
+               src, obs_hls);
+    } else {
+      snprintf(cmd, cmd_sz,
+               "ffmpeg -hide_banner -loglevel warning -i \"%s\" %s",
+               src, obs_hls);
+    }
   } else {
     /* mode == "screen" */
 #ifdef _WIN32
@@ -1147,6 +1171,28 @@ static void stop_ffmpeg(void) {
     kill(g_ffmpeg_pid, SIGTERM);
     waitpid(g_ffmpeg_pid, NULL, WNOHANG);
     g_ffmpeg_pid = -1;
+  }
+#endif
+}
+
+static void check_obs_ffmpeg_restart(void) {
+  if (!g_running || strcmp(g_cfg.mode, "obs") != 0) return;
+#ifdef _WIN32
+  if (g_ffmpeg_running && WaitForSingleObject(g_ffmpeg_proc.hProcess, 0) == WAIT_OBJECT_0) {
+    CloseHandle(g_ffmpeg_proc.hProcess);
+    CloseHandle(g_ffmpeg_proc.hThread);
+    g_ffmpeg_running = false;
+    log_line("OBS", "OBS disconnected — re-arming RTMP listener for next Start Streaming...");
+    start_ffmpeg();
+  }
+#else
+  if (g_ffmpeg_pid > 0) {
+    int st = 0;
+    if (waitpid(g_ffmpeg_pid, &st, WNOHANG) == g_ffmpeg_pid) {
+      g_ffmpeg_pid = -1;
+      log_line("OBS", "OBS disconnected — re-arming RTMP listener for next Start Streaming...");
+      start_ffmpeg();
+    }
   }
 #endif
 }
@@ -1543,6 +1589,7 @@ static void *sync_thread_fn(void *arg) {
     sleep_ms(2500);
     if (!g_running) break;
     tick++;
+    check_obs_ffmpeg_restart();
     if (g_cfg.enable_firebase && g_cfg.enable_chat) {
       poll_firebase_chat(false);
     }
@@ -1753,6 +1800,13 @@ int main(int argc, char **argv) {
   printf("  Mode    : %s @ %dfps (%s)\n", g_cfg.mode, g_cfg.fps, g_cfg.bitrate);
   if (g_cfg.use_server) {
     printf("  Target  : %s/live/%s/stream.m3u8 (direct)\n", g_cfg.server_url, g_cfg.channel);
+  }
+  if (strcmp(g_cfg.mode, "obs") == 0) {
+    printf("  ----------------------------------------------------------\n");
+    printf("  OBS Settings -> Stream -> Service: Custom\n");
+    printf("    Server     : rtmp://127.0.0.1:1935/live\n");
+    printf("    Stream Key : %s\n", g_cfg.channel);
+    printf("    (Tip: Output -> Keyframe Interval = 2s)\n");
   }
   printf("============================================================\n\n");
 

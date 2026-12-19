@@ -411,12 +411,11 @@
           <span>IWK Custom C Stream App (Liver B &amp; Mr. Pringle)</span>
           <span>expand</span>
         </summary>
-        <p style="margin:8px 0 4px;">Build &amp; run the C helper from <code>/stream/app/</code> on Windows (<code>build.bat</code>) or Linux (<code>make</code>). Clips saved with <code>/clip</code> go straight to <a href="https://liversprojects.uk/videos/#clips" style="color:var(--white);">liversprojects.uk/videos</a>.</p>
-        <pre># Liver B:
-stream_helper --channel liver --title "Slime Knight 2.0 dev" --cat "Godot"
-
-# Mr. Pringle:
-stream_helper --channel mrp --streamer "Mr. Pringle" --title "Drawing trees" --cat "Art"</pre>
+        <p style="margin:8px 0 4px;"><strong>Direct Screen Capture:</strong> run <code>start-liver.bat</code> or <code>start-mrp.bat</code> (clips via <code>/clip</code> go to <a href="https://liversprojects.uk/videos/#clips" style="color:var(--white);">liversprojects.uk/videos</a>).</p>
+        <p style="margin:8px 0 4px;"><strong>OBS Studio:</strong> run <code>start-obs-liver.bat</code> or <code>start-obs-mrp.bat</code>, then in OBS go to <em>Settings &rarr; Stream &rarr; Service: Custom</em>:</p>
+        <pre>Server:     rtmp://127.0.0.1:1935/live
+Stream Key: liver   (or "mrp" for Mr. Pringle)
+Chat Overlay (OBS Browser Source): https://idiotswithknifes.com/stream/chat/</pre>
         <div class="test-row">
           <select id="manual-ch">
             <option value="liver">Liver B</option>
