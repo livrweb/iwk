@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Stream Chat Overlay — Idiots With Knifes</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="icon" type="image/png" href="/PFP3.png">
+<style>
+  *{ box-sizing:border-box; }
+  html, body{
+    margin:0;
+    padding:0;
+    width:100%;
+    height:100%;
+    background:#00ff00;
+    overflow:hidden;
+    font-family:'Space Mono', monospace;
+  }
+  .chat-overlay{
+    position:fixed;
+    inset:0;
+    padding:16px;
+    display:flex;
+    flex-direction:column;
+    justify-content:flex-end;
+    gap:8px;
+    overflow:hidden;
+  }
+  .msg{
+    align-self:flex-start;
+    max-width:100%;
+    background:rgba(10, 10, 10, 0.9);
+    color:#f0f0f0;
+    padding:7px 12px;
+    border-left:3px solid #f0f0f0;
+    font-size:15px;
+    line-height:1.4;
+    word-break:break-word;
+    box-shadow:0 2px 6px rgba(0, 0, 0, 0.45);
+    animation:popIn .18s ease-out;
+  }
+  .msg.streamer{
+    border-left-color:#ee0000;
+  }
+  .badge{
+    display:inline-block;
+    font-size:11px;
+    font-weight:700;
+    letter-spacing:.06em;
+    padding:1px 6px;
+    background:#ee0000;
+    color:#fff;
+    margin-right:7px;
+    vertical-align:1px;
+  }
+  .ch-tag{
+    display:inline-block;
+    font-size:11px;
+    font-weight:700;
+    padding:1px 5px;
+    border:1px solid #666;
+    color:#bbb;
+    margin-right:7px;
+    text-transform:uppercase;
+  }
+  .user{
+    font-weight:700;
+    color:#ffffff;
+    margin-right:7px;
+  }
+  .msg.streamer .user{
+    color:#ff4444;
+  }
+  .text{
+    color:#e8e8e8;
+  }
+  @keyframes popIn{
+    from{ opacity:0; transform:translateY(8px); }
+    to{ opacity:1; transform:none; }
+  }
+</style>
+</head>
+<body>
+<div class="chat-overlay" id="chat-overlay"></div>
+
+<script>
+(function(){
+  const DB = 'https://randomass-d006a-default-rtdb.firebaseio.com';
+  const params = new URLSearchParams(location.search);
+  const chParam = (params.get('ch') || 'both').toLowerCase();
+  const mode = (chParam === 'liver' || chParam === 'mrp') ? chParam : 'both';
+  const limit = Math.max(1, Math.min(50, parseInt(params.get('limit') || '25', 10) || 25));
+
+  if (params.get('bg') === 'transparent') {
+    document.documentElement.style.background = 'transparent';
+    document.body.style.background = 'transparent';
+  }
+
+  const box = document.getElementById('chat-overlay');
+  const cache = { liver: {}, mrp: {} };
+  let lastSig = '';
+
+  function render() {
+    const channels = mode === 'both' ? ['liver', 'mrp'] : [mode];
+    const list = [];
+    for (const ch of channels) {
+      const obj = cache[ch] || {};
+      for (const [id, m] of Object.entries(obj)) {
+        if (m && m.text) list.push({ id: ch + ':' + id, ch, ...m });
+      }
+    }
+    list.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    const tail = list.slice(-limit);
+    const sig = tail.map(x => x.id).join(',');
+    if (sig === lastSig) return;
+    lastSig = sig;
+
+    box.innerHTML = '';
+    for (const m of tail) {
+      const row = document.createElement('div');
+      row.className = 'msg' + (m.role === 'streamer' ? ' streamer' : '');
+
+      if (mode === 'both') {
+        const tag = document.createElement('span');
+        tag.className = 'ch-tag';
+        tag.textContent = m.ch === 'mrp' ? 'MRP' : 'LIVER';
+        row.appendChild(tag);
+      }
+
+      if (m.role === 'streamer') {
+        const b = document.createElement('span');
+        b.className = 'badge';
+        b.textContent = 'LIVE';
+        row.appendChild(b);
+      }
+
+      const u = document.createElement('span');
+      u.className = 'user';
+      u.textContent = (m.user || 'anon') + ':';
+      row.appendChild(u);
+
+      const t = document.createElement('span');
+      t.className = 'text';
+      t.textContent = m.text;
+      row.appendChild(t);
+
+      box.appendChild(row);
+    }
+  }
+
+  async function poll() {
+    const channels = mode === 'both' ? ['liver', 'mrp'] : [mode];
+    for (const ch of channels) {
+      try {
+        const r = await fetch(`${DB}/streams/chat/${ch}.json?orderBy=%22%24key%22&limitToLast=${limit}`, { cache: 'no-store' });
+        if (!r.ok) continue;
+        const data = await r.json();
+        cache[ch] = (data && typeof data === 'object') ? data : {};
+      } catch (e) {}
+    }
+    render();
+  }
+
+  poll();
+  setInterval(poll, 1500);
+})();
+</script>
+</body>
+</html>

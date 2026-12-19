@@ -7,8 +7,8 @@ Both **Liver B** (`--channel liver`) and **Mr. Pringle** (`--channel mrp`) can s
 ## Prerequisites
 1. **C compiler**: `gcc` (Linux / MinGW-w64 on Windows) or MSVC `cl.exe`
 2. **FFmpeg** in PATH (`winget install Gyan.FFmpeg` on Windows, `sudo apt install ffmpeg` on Linux)
-3. **cloudflared** in PATH (`winget install Cloudflare.cloudflared` on Windows)
-4. **curl** (pre-installed on Windows 10/11 and Linux)
+3. **curl** (pre-installed on Windows 10/11 and Linux)
+4. *(Optional)* `cloudflared` only if you pass `--tunnel` (by default it pushes directly to `https://liversprojects.uk/live/`!)
 
 ## Quick Start
 
